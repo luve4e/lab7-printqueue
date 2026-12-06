@@ -1,0 +1,14 @@
+# бінарники
+server
+client
+helper
+*.o
+*.out
+
+# результати запусків
+*.csv
+results/
+
+# редактори
+.vscode/
+*.swp
