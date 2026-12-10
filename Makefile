@@ -6,7 +6,7 @@ all: server client helper
 server: server.cpp protocol.cpp helper_link.cpp logger.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
-client: client.cpp protocol.cpp logger.cpp
+client: client.cpp protocol.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
 helper: helper.cpp logger.cpp
