@@ -1,0 +1,74 @@
+# T4 (клієнт A, СВІЖИЙ сервер): валідація, надмірний кадр, частковий запит, переповнення черги
+# невідома команда
+FOO
+EXPECT ERR;UNKNOWN_OP
+# некоректні аргументи SUBMIT
+SUBMIT J1 0 L
+EXPECT ERR;BAD_REQUEST
+SUBMIT J1 101 L
+EXPECT ERR;BAD_REQUEST
+SUBMIT J1 5 X
+EXPECT ERR;BAD_REQUEST
+SUBMIT J1 abc L
+EXPECT ERR;BAD_REQUEST
+SUBMIT J1 5
+EXPECT ERR;BAD_REQUEST
+# коректний SUBMIT і повторний з тим самим id
+SUBMIT J1 5 L
+EXPECT OK;QUEUED
+SUBMIT J1 5 L
+EXPECT ERR;DUPLICATE
+CANCEL NOPE
+EXPECT ERR;NOT_FOUND
+# повторний request_id (1 уже використано HELLO)
+RAW REQ;1;A;LIST
+EXPECT ERR;DUPLICATE
+# чужий client_id у REQ
+RAW REQ;900;B;LIST
+EXPECT ERR;BAD_REQUEST
+# синтаксичні помилки: id не прочитано -> RES;0
+RAW REQ;abc;A;LIST
+EXPECT RES;0;ERR;BAD_REQUEST
+RAW hello world
+EXPECT RES;0;ERR;BAD_REQUEST
+# надмірний кадр: 600 і 512 байтів + LF (>512) -> RES;0;ERR;BAD_REQUEST
+LONG 600
+EXPECT RES;0;ERR;BAD_REQUEST
+LONG 512
+EXPECT RES;0;ERR;BAD_REQUEST
+# межа: 511 + LF = 512 приймається й розбирається (id != 0), token задовгий -> BAD_REQUEST
+LONG 511
+EXPECT ERR;BAD_REQUEST
+# запит, надісланий частинами з паузою: сервер збирає до LF й відповідає коректно
+SPLIT PROBE token_split
+EXPECT OK;token_split
+# сеанс після всього працює
+PROBE after_errors
+EXPECT OK;after_errors
+LIST
+EXPECT J1:QUEUED
+# переповнення таблиці: J1 + Q2..Q20 = 20 завдань, Q21 -> BUSY
+SUBMIT Q2 1 L
+SUBMIT Q3 1 L
+SUBMIT Q4 1 L
+SUBMIT Q5 1 L
+SUBMIT Q6 1 L
+SUBMIT Q7 1 L
+SUBMIT Q8 1 L
+SUBMIT Q9 1 L
+SUBMIT Q10 1 L
+SUBMIT Q11 1 L
+SUBMIT Q12 1 L
+SUBMIT Q13 1 L
+SUBMIT Q14 1 L
+SUBMIT Q15 1 L
+SUBMIT Q16 1 L
+SUBMIT Q17 1 L
+SUBMIT Q18 1 L
+SUBMIT Q19 1 L
+SUBMIT Q20 1 L
+SUBMIT Q21 1 L
+EXPECT ERR;BUSY
+PROBE still_alive
+EXPECT OK;still_alive
+QUIT
