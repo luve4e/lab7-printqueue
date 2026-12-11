@@ -7,6 +7,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <sys/types.h>
 
@@ -47,4 +48,11 @@ public:
 
     // Надсилає END, закриває канали, чекає потік-читач, waitpid(). Ідемпотентна.
     void shutdown();
+
+private:
+    // Стан (дескриптори каналів, PID, потік-читач, mutex-и) прихований у helper_link.cpp
+    // (ідіома pimpl): публічний інтерфейс, який викликає сервер, не змінюється.
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
+

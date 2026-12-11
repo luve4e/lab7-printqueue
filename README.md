@@ -70,16 +70,47 @@ ASCII/UTF-8, роздільник `;`, завершення LF. Поля не м
 `send_all` (цикл, `EINTR`, `MSG_NOSIGNAL`). `TCP_NODELAY`; `SOCK_CLOEXEC` на всіх сокетах сервера.
 На Windows: `WSAStartup`, `SOCKET`, `closesocket`, `WSAGetLastError`.
 
-## 8. Транспорт №2: анонімні канали
-TODO (Студент 3): `pipe2(O_CLOEXEC)` ×2, `fork`, `dup2` на 0/1, `execl`, закриття зайвих кінців, `waitpid`.
+## 8. Транспорт №2: анонімні канали (Студент 3, `helper_link.cpp`)
+Сервер створює **два** односпрямовані канали до `fork()`:
+`command` (сервер → helper) і `reply` (helper → сервер), обидва через `pipe2(fd, O_CLOEXEC)`.
+
+| Кінець | Сервер (батько) | helper (дитина) |
+|--------|-----------------|-----------------|
+| `command[0]` | закрити | `dup2` → `STDIN_FILENO`, закрити |
+| `command[1]` | залишити (запис) | закрити |
+| `reply[0]`   | залишити (читання) | закрити |
+| `reply[1]`   | закрити | `dup2` → `STDOUT_FILENO`, закрити |
+
+Далі в дитині `execl("./helper", "helper", NULL)`; при помилці `_exit(127)`. `stderr` helper спільний
+із сервером і використовується лише для діагностики. `O_CLOEXEC` (а також `SOCK_CLOEXEC` у сервері)
+гарантує, що helper не успадкує сокети клієнтів і дескриптор журналу сервера.
+
+- Потік-читач сервера — єдиний читач `reply[0]`: накопичує байти до LF, розбирає `ACK/STARTED/DONE`,
+  викликає колбеки `on_started/on_done`. EOF або помилка `read` → helper вважається мертвим.
+- Запис у `command[1]` — під окремим mutex (рядки не перемішуються), повний цикл `write` з `EINTR`.
+  `SIGPIPE` ігнорується, тому запис у закритий канал дає `EPIPE`, а не завершення сервера.
+- `PROBE` серіалізуються (у каналі не більше одного незавершеного `PROBE`); очікування `ACK` —
+  `condition_variable::wait_until` з дедлайном **10 с**.
+- Після EOF потік-читач викликає `waitpid(pid, &status, 0)` і пише в журнал `HELPER_EXIT`
+  (`exit=N` або `signal=N`) — зомбі не залишається навіть після `kill` helper (T6).
+- `shutdown()`: `END` → закрити `command[1]` (helper гарантовано бачить EOF) → чекати завершення
+  до 3 с (інакше `SIGKILL` власному нащадку) → `join` потоку-читача → закрити `reply[0]`.
 
 ## 9. Внутрішній протокол сервер ↔ helper
-TODO (Студент 3) — звірити з кодом. Орієнтовно:
-`сервер → helper: PROBE;token | PRINT;slot;job_id;pages | END`
-`helper → сервер: ACK;token | STARTED;job_id;slot;pid | DONE;job_id;slot`
+Рядки ASCII, поля через `;`, завершення LF, рядок ≤ 512 байтів. `slot`: `1` = P1, `2` = P2.
+
+    сервер → helper:  PROBE;<token> | PRINT;<slot>;<job_id>;<pages> | END
+    helper → сервер:  ACK;<token>   | STARTED;<job_id>;<slot>;<helper_pid> | DONE;<job_id>;<slot>
+
+- `ACK` повертає той самий `token` — відповідь однозначно відповідає запиту.
+- `PRINT` не чекає завершення друку; `STARTED`/`DONE` надходять асинхронно.
+- helper: два потоки-принтери P1/P2 з власними чергами; друк — реальне очікування
+  200 мс × pages (`wait_until`, не busy-wait). Запис у stdout — під одним mutex.
+- helper завершується після `END` або EOF на stdin; незавершений друк переривається (без `DONE`,
+  у `print.csv` стан `INTERRUPTED`). Некоректні команди лише журналюються (`BAD_COMMAND`).
 
 ## 10. Політики
-- **Смерть helper** (EOF / помилка запису / тайм-аут): сервер **не завершується**; `PROBE`, `SUBMIT`, `START`
+- **Смерть helper** (EOF / помилка запису): сервер **не завершується**; тайм-аут PROBE дає `HELPER_ERROR` лише для цього запиту; `PROBE`, `SUBMIT`, `START`
   → `ERR HELPER_ERROR`; безпечні операції (`LIST`, `CANCEL` для `QUEUED`, `METRICS`, `QUIT`) працюють.
   Завдання, що друкувалися, мають невизначений результат (фіксується в журналі `HELPER_DEAD ... undefined_jobs=`).
   Автоматичного перезапуску немає.
@@ -94,10 +125,36 @@ TODO (Студент 3) — звірити з кодом. Орієнтовно:
     client --port 50707 --id A [--script FILE] [--sync-dir DIR]
     client --port 50707 --t7 N          (N = 1..10)
 
-## 12. Журнал `journal.csv`
-`time,pid,role,client_id,ref,operation,result` (ref = request_id або тип події). Події сервера: `CONNECT`,
-`DISCONNECT`, `ENQUEUE`, `ASSIGN` (порядок призначення), `PRINT_STARTED`, `PRINT_DONE`, `HELPER_DEAD`,
+## 12. Журнал `journal.csv` і результати `print.csv` (Студент 3, `logger.cpp`)
+`time,pid,role,client_id,ref,operation,result` (ref = request_id або тип події). Час локальний з мс
+(`2026-12-11 14:03:05.123`). Пишуть **обидва** процеси (`role` = `server` / `helper`) в один файл:
+`O_APPEND` + один `write()` на рядок, усередині процесу — mutex. Поля з комою/лапками беруться в лапки
+(RFC 4180), CR/LF замінюються пробілом. Файл відкривається з `O_CLOEXEC`; `log()` після `close()` — no-op.
+Шлях журналу сервер передає helper через змінну середовища `LAB7_JOURNAL`.
+
+Події сервера: `CONNECT`, `DISCONNECT`, `ENQUEUE`, `ASSIGN` (порядок призначення), `PRINT_STARTED`,
+`PRINT_DONE`, `HELPER_START`, `HELPER_DEAD`, `HELPER_EXIT`, `PIPE_WRITE`, `PROBE_TIMEOUT`,
 `SESSION_END`, `STARTUP`, `SHUTDOWN` (із cpu_ms/rss_kb).
+Події helper: `STARTUP`, `PRINT_START`, `PRINT_END`, `END`, `EOF`, `BAD_COMMAND`, `EXIT`.
+
+`print.csv` (пише helper, у каталозі журналу; перезаписується при кожному запуску helper):
+`job_id,printer,helper_pid,pages,model_ms,start,end,actual_ms,state` (`state` = `DONE` / `INTERRUPTED`).
+Для T2: 3 рядки DONE, 10 сторінок, сума `model_ms` = 2000.
+
+## 12a. Тести T1–T6 (Студент 3, каталог `tests/`)
+Запуск з кореня після `make`: `bash tests/run_all.sh` (або окремо `bash tests/t1.sh` …).
+Кожен тест запускає свіжий сервер, результати — у `results/<TEST>/` (`report.txt`, `journal.csv`,
+`print.csv`, `server.out`, `client_*.log`). Очікування — за подією в журналі/виводі з тайм-аутом.
+
+| Скрипт | Що перевіряє |
+|--------|--------------|
+| `t1.sh` | 3 клієнти одночасно, PROBE з токенами, ≥5 PID, докази TCP (`ss`) і каналів (`/proc/<pid>/fd`) |
+| `t2.sh` | `scripts/t2.sh` + порядок J2→J1→J3, J4 не друкувався, `print.csv` 3/10/2000 |
+| `t3.sh` | майже одночасні SUBMIT від A і B, LIST/PROBE від C під час друку, без подвійного призначення |
+| `t4.sh` | `scripts/t4.sh` (валідація, довгий/частковий кадр, BUSY) + сервер живий |
+| `t5.sh` | `kill -9` клієнта B: DISCONNECT, звільнення сокета й ID, A і C працюють |
+| `t6.sh` | `kill -9` helper: HELPER_ERROR без зависання, HELPER_EXIT, без зомбі, безпечні операції працюють |
+| `check_shutdown.sh` | QUIT + SIGTERM: END → exit=0, waitpid, немає зомбі, порт звільнено |
 
 ## 13. Клієнт і протокол (Студент 2)
 - Підключення тільки до 127.0.0.1. Перший запит завжди HELLO, у відповіді PID сервера.
