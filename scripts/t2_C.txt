@@ -1,0 +1,19 @@
+# T2, клієнт C
+WAIT b1
+SUBMIT J3 3 L
+EXPECT OK;QUEUED
+SIGNAL c1
+WAIT a3
+# LIST під час друку: повертається одразу, не чекаючи завершення всіх задач
+LIST
+EXPECT RUNNING
+EXPECT PRINTING
+# опитування стану до фактичного завершення (не довільний sleep)
+LIST_WAIT_DONE
+EXPECT J1:DONE
+EXPECT J2:DONE
+EXPECT J3:DONE
+EXPECT J4:CANCELLED
+SIGNAL done_a
+SIGNAL done_b
+QUIT

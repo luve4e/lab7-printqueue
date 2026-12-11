@@ -1,0 +1,18 @@
+# T2, клієнт A. Кроки різних клієнтів зв'язані SIGNAL/WAIT (по отриманих відповідях), без sleep.
+SUBMIT J1 5 L
+EXPECT OK;QUEUED
+SIGNAL a1
+WAIT b2
+# J4 належить B, тож чужий CANCEL -> CONFLICT
+CANCEL J4
+EXPECT ERR;CONFLICT
+SIGNAL a2
+WAIT b3
+# до START жодне завдання не друкується (диспетчер призупинений)
+LIST
+EXPECT PAUSED
+START
+EXPECT OK;RUNNING
+SIGNAL a3
+WAIT done_a
+QUIT

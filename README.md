@@ -91,11 +91,24 @@ TODO (Студент 3) — звірити з кодом. Орієнтовно:
 
 ## 11. CLI
     server --port 50707 [--helper ./helper] [--journal journal.csv]
-    client --port 50707 --id A
-    client --port 50707 --id B
-    client --port 50707 --id C
+    client --port 50707 --id A [--script FILE] [--sync-dir DIR]
+    client --port 50707 --t7 N          (N = 1..10)
 
 ## 12. Журнал `journal.csv`
 `time,pid,role,client_id,ref,operation,result` (ref = request_id або тип події). Події сервера: `CONNECT`,
 `DISCONNECT`, `ENQUEUE`, `ASSIGN` (порядок призначення), `PRINT_STARTED`, `PRINT_DONE`, `HELPER_DEAD`,
 `SESSION_END`, `STARTUP`, `SHUTDOWN` (із cpu_ms/rss_kb).
+
+## 13. Клієнт і протокол (Студент 2)
+- Підключення тільки до 127.0.0.1. Перший запит завжди HELLO, у відповіді PID сервера.
+- `request_id` унікальні, зростають з 1; один незавершений запит на з'єднання.
+- Клієнт читає відповіді до 4096 байтів (MAX_RESPONSE_BYTES), запити сам обмежує до 512 байтів
+  разом з LF і відхиляє аргументи з `;`, CR, LF.
+- Окремий потік читання: RES за request_id, EVT за типом. RES;0;... (сервер не зміг
+  прочитати id) віддається активному запиту.
+- Тайм-аут очікування відповіді 10 с. Сервер закрив з'єднання або recv == 0:
+  повідомлення і вихід з кодом 3.
+- Режими: інтерактивний, `--script` (команди EXPECT, RAW, LONG, SPLIT, LIST_WAIT_DONE,
+  SIGNAL/WAIT), `--t7 N` (50 PROBE на клієнта, RTT через steady_clock, METRICS до і після серії).
+- LineReader: ліміт рядка рахується разом із LF; надмірний рядок дочитується до LF, відкидається,
+  повертається TOO_LONG, з'єднання лишається робочим.
